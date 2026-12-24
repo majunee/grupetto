@@ -109,7 +109,7 @@ public final class ControllerProbe implements ServiceConnection {
         PackageManager pm = context.getPackageManager();
         try {
             int version = pm.getPackageInfo(STOCK, 0).versionCode;
-            if (!supported(machine, version)) return "Unverified service version · skipped";
+            if (!supported(machine, version)) return "Unverified version " + version + " · skipped";
             Intent intent = new Intent(action(machine)).setPackage(STOCK);
             var match = pm.resolveService(intent, 0);
             if (match == null || match.serviceInfo == null || !match.serviceInfo.exported
@@ -175,8 +175,9 @@ public final class ControllerProbe implements ServiceConnection {
     static String observe(IBinder service, Machine machine, int version, String client,
                           ControllerCallback callback, long timeout) throws RemoteException, InterruptedException {
         String action = action(machine);
-        if (!supported(machine, version) || !action.equals(service.getInterfaceDescriptor())) {
-            return "Unverified interface · skipped";
+        String desc = service.getInterfaceDescriptor();
+        if (!supported(machine, version) || !action.equals(desc)) {
+            return "Unverified interface (" + desc + ", v" + version + ") · skipped";
         }
         if (Thread.interrupted()) throw new InterruptedException();
         String name = version == 2040444 ? null : client;
