@@ -26,8 +26,6 @@ internal object WorkoutMetrics {
     fun intent() = Intent(ACTION).setPackage(PACKAGE_NAME)
 
     fun available(context: Context): Boolean {
-        val platform = readPelotonPlatform(context)
-        if (knownNonBikePlatform(platform) || platform?.trim()?.substringBefore('-').equals("titan", true)) return false
         return accessible(context)
     }
 
