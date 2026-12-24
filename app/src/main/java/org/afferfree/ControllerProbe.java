@@ -190,9 +190,14 @@ public final class ControllerProbe implements ServiceConnection {
                 if (!registration(service, action, callback, name, true)) return "Registration unsupported";
                 callback.registered();
                 return callback.await(timeout);
+            } catch (Exception e) {
+                callback.finish("Reg error: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+                return "Reg error: " + e.getClass().getSimpleName() + ": " + e.getMessage();
             } finally {
-                callback.finish("Check ended");
-                registration(service, action, callback, name, false);
+                callback.finish("Timed out · 0 callbacks");
+                try {
+                    registration(service, action, callback, name, false);
+                } catch (Exception ignored) {}
             }
         } finally {
             service.unlinkToDeath(death, 0);
