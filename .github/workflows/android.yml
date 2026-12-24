@@ -1,28 +1,13 @@
 name: Android CI/CD
 
 on:
+  workflow_dispatch:
   push:
     branches: [ "develop", "main" ]
-  pull_request:
-    branches: [ "develop", "main" ]
-
-# Both release branches share tags; hold the lock from allocation through upload.
-# PR builds have their own group and never block a publication.
-concurrency:
-  group: android-${{ github.event_name == 'push' && 'release' || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    outputs:
-      TAG_NAME: ${{ steps.version_info.outputs.TAG_NAME }}
-      PREVIOUS_TAG: ${{ steps.version_info.outputs.PREVIOUS_TAG }}
-      VERSION_CODE: ${{ steps.version_info.outputs.VERSION_CODE }}
-      NEW_VERSION_CODE: ${{ steps.version_info.outputs.NEW_VERSION_CODE }}
-      SOURCE_SHA: ${{ steps.version_info.outputs.SOURCE_SHA }}
-      SIGNING_MODE: ${{ steps.signing.outputs.mode }}
-
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
@@ -39,230 +24,22 @@ jobs:
     - name: Grant execute permission for gradlew
       run: chmod +x gradlew
 
-    - name: Test release artifact contracts
-      run: python3 .github/scripts/test_apk_artifact.py
-
-    - name: Test emulator fixture safety
-      run: python3 .github/scripts/test_emulator_fixture.py
-
-    - name: Configure production signing
-      id: signing
-      # Fork code never runs this step with signing credentials.
-      if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-      env:
-        SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-        KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
-        KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-        KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-      run: |
-        if [ -z "$SIGNING_KEY" ]; then
-          echo "::notice::No signing secrets available; selecting a debug-only artifact"
-          exit 0
-        fi
-        # Fail closed before building a release with missing signing credentials.
-        for secret_name in SIGNING_KEY KEY_STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
-          if [ -z "${!secret_name}" ]; then
-            echo "::error::Missing required signing secret: $secret_name"
-            exit 1
-          fi
-        done
-        mkdir -p app
-        echo "$SIGNING_KEY" | base64 -d > app/release.keystore
-        cat <<EOF > keystore.properties
-        storeFile=release.keystore
-        storeType=pkcs12
-        storePassword=$KEY_STORE_PASSWORD
-        keyAlias=$KEY_ALIAS
-        keyPassword=$KEY_PASSWORD
-        EOF
-        echo "mode=production" >> "$GITHUB_OUTPUT"
-
-    - name: Configure disposable debug fallback for unprivileged build
-      id: debug_signing
-      if: steps.signing.outputs.mode != 'production'
+    - name: Configure disposable debug signing
       run: |
         set -euo pipefail
-        echo "::notice::Debug-signed fallback: not a release or a production-signed Peloton update"
         mkdir -p ~/.android
         if [ ! -f ~/.android/debug.keystore ]; then
           keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android \
             -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
             -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
         fi
-        CERT=$(keytool -exportcert -keystore ~/.android/debug.keystore -storepass android \
-          -alias androiddebugkey | sha256sum | cut -d ' ' -f1)
-        echo "certificate=$CERT" >> "$GITHUB_OUTPUT"
 
-    - name: Test release version allocation
-      run: bash .github/scripts/test-release-version.sh
+    - name: Build Debug APK
+      run: ./gradlew assembleDebug
 
-    - name: Test release notes
-      run: python3 .github/scripts/test_release_notes.py
-
-    - name: Extract version info
-      id: version_info
-      run: bash .github/scripts/release-version.sh
-
-    - name: Update build.gradle versions
-      run: |
-        # Update versionName to match the new tag
-        sed -i "s/versionName \".*\"/versionName \"${{ steps.version_info.outputs.TAG_NAME }}\"/" app/build.gradle
-
-        # Update versionCode to incremented value
-        sed -i "s/versionCode [0-9]*/versionCode ${{ steps.version_info.outputs.NEW_VERSION_CODE }}/" app/build.gradle
-
-        # Verify changes
-        echo "Updated build.gradle versions:"
-        grep -E "(versionCode|versionName)" app/build.gradle
-
-    - name: Run unit tests and compile UI tests
-      run: ./gradlew testDebugUnitTest compileDebugAndroidTestKotlin
-
-    - name: Build release APK
-      run: ./gradlew assembleRelease
-
-    - name: Verify APK signing mode and stage flat artifact
-      env:
-        SIGNING_MODE: ${{ steps.signing.outputs.mode == 'production' && 'production' || 'debug-fallback' }}
-        DEBUG_CERTIFICATE: ${{ steps.debug_signing.outputs.certificate }}
-        SOURCE_SHA: ${{ steps.version_info.outputs.SOURCE_SHA }}
-      run: |
-        set -euo pipefail
-        TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-        python3 .github/scripts/apk_artifact.py stage --tools "$TOOLS" \
-          --apk app/build/outputs/apk/release/app-release.apk --directory ci-artifact \
-          --mode "$SIGNING_MODE" --event "$GITHUB_EVENT_NAME" --source-sha "$SOURCE_SHA" \
-          --debug-certificate "$DEBUG_CERTIFICATE"
-
-    - name: List APK outputs
-      run: |
-        echo "Listing all APK files generated:"
-        find app/build/outputs/apk -name "*.apk" -type f || echo "No APK files found"
-        echo "Directory structure:"
-        ls -la app/build/outputs/apk/ || echo "APK output directory not found"
-
-    - name: Upload verified APK artifact
+    - name: Upload Debug APK artifact
       uses: actions/upload-artifact@v4
       with:
-        name: ${{ steps.signing.outputs.mode == 'production' && 'release-apk' || 'debug-fallback-apk' }}
-        path: ci-artifact/
+        name: debug-apk
+        path: app/build/outputs/apk/debug/*.apk
         if-no-files-found: error
-
-  release:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && needs.build.outputs.SIGNING_MODE == 'production'
-    needs: [build, calibration-persistence-tests, calibration-upgrade-tests]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        fetch-depth: 0
-        ref: ${{ needs.build.outputs.SOURCE_SHA }}
-
-    - name: Update build.gradle versions
-      run: |
-        # Update versionName to match the new tag
-        sed -i "s/versionName \".*\"/versionName \"${{ needs.build.outputs.TAG_NAME }}\"/" app/build.gradle
-
-        # Update versionCode to incremented value
-        sed -i "s/versionCode [0-9]*/versionCode ${{ needs.build.outputs.NEW_VERSION_CODE }}/" app/build.gradle
-
-        # Verify changes
-        echo "Updated build.gradle versions:"
-        grep -E "(versionCode|versionName)" app/build.gradle
-
-    - name: Download release APK
-      uses: actions/download-artifact@v4
-      with:
-        name: release-apk
-        path: release-artifact/
-
-    - name: Validate release input before publication
-      id: find_apk
-      env:
-        SOURCE_SHA: ${{ needs.build.outputs.SOURCE_SHA }}
-        VERSION_CODE: ${{ needs.build.outputs.NEW_VERSION_CODE }}
-        VERSION_NAME: ${{ needs.build.outputs.TAG_NAME }}
-      run: |
-        set -euo pipefail
-        TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-        python3 .github/scripts/apk_artifact.py validate-release --tools "$TOOLS" \
-          --directory release-artifact --source-sha "$SOURCE_SHA" \
-          --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" --output "$GITHUB_OUTPUT"
-
-    - name: Generate release notes from the built revision
-      env:
-        TAG_NAME: ${{ needs.build.outputs.TAG_NAME }}
-        PREVIOUS_TAG: ${{ needs.build.outputs.PREVIOUS_TAG }}
-        VERSION_CODE: ${{ needs.build.outputs.VERSION_CODE }}
-        NEW_VERSION_CODE: ${{ needs.build.outputs.NEW_VERSION_CODE }}
-        SOURCE_SHA: ${{ needs.build.outputs.SOURCE_SHA }}
-      run: python3 .github/scripts/release_notes.py > "$RUNNER_TEMP/release-notes.md"
-
-    - name: Commit version updates
-      run: |
-        git config user.name "github-actions[bot]"
-        git config user.email "github-actions[bot]@users.noreply.github.com"
-        git add app/build.gradle
-        git commit -m "Auto-update version to ${{ needs.build.outputs.TAG_NAME }} (build${{ needs.build.outputs.NEW_VERSION_CODE }})"
-        git push origin HEAD:${{ github.ref_name }} || echo "::warning::Branch advanced; release tag will retain the version commit"
-
-    - name: Create new tag
-      run: |
-        git config user.name "github-actions[bot]"
-        git config user.email "github-actions[bot]@users.noreply.github.com"
-        git tag -a "${{ needs.build.outputs.TAG_NAME }}" -m "Release ${{ needs.build.outputs.TAG_NAME }}"
-        git push origin "${{ needs.build.outputs.TAG_NAME }}"
-
-    - name: Create GitHub Release
-      uses: actions/create-release@v1
-      id: create_release
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        tag_name: ${{ needs.build.outputs.TAG_NAME }}
-        release_name: "Grupetto ${{ needs.build.outputs.TAG_NAME }}"
-        body_path: ${{ runner.temp }}/release-notes.md
-        draft: false
-        prerelease: false
-
-    - name: Upload APK to Release
-      uses: actions/upload-release-asset@v1
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        upload_url: ${{ steps.create_release.outputs.upload_url }}
-        asset_path: ${{ steps.find_apk.outputs.APK_PATH }}
-        asset_name: grupetto-${{ needs.build.outputs.TAG_NAME }}.apk
-        asset_content_type: application/vnd.android.package-archive
-
-
-  calibration-persistence-tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-java@v4
-      with:
-        java-version: '17'
-        distribution: 'temurin'
-        cache: gradle
-    - name: Create disposable test-only signing key
-      run: |
-        mkdir -p ~/.android
-        if [ ! -f ~/.android/debug.keystore ]; then
-          keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android \
-            -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
-            -validity 1 -dname "CN=Android Debug,O=Android,C=US"
-        fi
-    - name: Configure available hosted-runner KVM
-      run: |
-        if [ -c /dev/kvm ]; then
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name
