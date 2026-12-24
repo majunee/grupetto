@@ -176,7 +176,8 @@ public final class ControllerProbe implements ServiceConnection {
                           ControllerCallback callback, long timeout) throws RemoteException, InterruptedException {
         String action = action(machine);
         String desc = service.getInterfaceDescriptor();
-        if (!supported(machine, version) || !action.equals(desc)) {
+        boolean validDesc = action.equals(desc) || (machine == Machine.AURORA && (desc == null || desc.isEmpty()));
+        if (!supported(machine, version) || !validDesc) {
             return "Unverified interface (" + desc + ", v" + version + ") · skipped";
         }
         if (Thread.interrupted()) throw new InterruptedException();
