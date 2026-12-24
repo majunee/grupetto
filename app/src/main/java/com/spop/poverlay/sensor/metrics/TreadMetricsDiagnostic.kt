@@ -110,14 +110,25 @@ internal class LiveTreadMetrics(
     private val accessible: () -> Boolean = { WorkoutMetrics.accessible(context) },
 ) {
     @Volatile private var observation: TreadObservation? = null
-    fun report(): TreadMetricsResult? = observation?.result()
-    fun clear() { observation = null }
+    @Volatile private var step: String = "idle"
+    fun report(): TreadMetricsResult? = observation?.result() ?: TreadMetricsResult("Step: $step")
+    fun clear() {
+        observation = null
+        step = "cleared"
+    }
 
     val readings = flow {
         clear()
+        step = "checking accessible"
         check(accessible()) { "MetricsService unavailable" }
+        step = "binding"
         withBikeService(context, WorkoutMetrics::intent) { service ->
-            check(readBikeDescriptor(service) == WorkoutMetrics.ACTION) { "Unexpected MetricsService interface" }
+            step = "reading descriptor"
+            val desc = readBikeDescriptor(service)
+            if (desc != WorkoutMetrics.ACTION) {
+                step = "bad desc: '$desc'"
+                error("Unexpected MetricsService interface: '$desc'")
+            }
             val updates = Channel<TreadMetrics>(Channel.CONFLATED)
             // The callback owns all sample data. Only diagnostic metadata survives disconnects.
             val stream = TreadMetrics.Stream()
@@ -133,7 +144,9 @@ internal class LiveTreadMetrics(
             val death = IBinder.DeathRecipient { updates.cancel() }
             try {
                 service.linkToDeath(death, 0)
+                step = "registering"
                 WorkoutMetrics.withCallback(service, callback) {
+                    step = "waiting for data"
                     while (currentCoroutineContext().isActive) {
                         val result = updates.receiveCatching()
                         val sample = result.getOrNull() ?: throw (result.exceptionOrNull() as? IOException
@@ -141,6 +154,9 @@ internal class LiveTreadMetrics(
                         emit(sample)
                     }
                 }
+            } catch (e: Exception) {
+                step = "error: ${e.javaClass.simpleName}: ${e.message}"
+                throw e
             } finally {
                 callback.detach()
                 updates.cancel()
