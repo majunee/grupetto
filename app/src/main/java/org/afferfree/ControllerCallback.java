@@ -174,4 +174,54 @@ public final class ControllerCallback extends Binder {
         for (int field = 2; field <= fields; field++) {
             switch (field) {
                 case 11, 23, 24, 30 -> skip(in, 8);
-                case 2, 3, 4, 5, 8, 10, 25, 26, 27, 4
+                case 2, 3, 4, 5, 8, 10, 25, 26, 27, 45, 46, 53, 54, 73 -> array(in, 2, 2);
+                case 7, 29 -> array(in, 4, 0);
+                case 41 -> {
+                    int start = in.dataPosition();
+                    if (array(in, 1, 0) == 256 && guard != null) {
+                        in.setDataPosition(start);
+                        packet = in.createByteArray();
+                    }
+                }
+                case 12 -> unit = readInt(in);
+                case 14 -> maxSpeed = readInt(in);
+                case 15 -> maxGrade = readInt(in);
+                case 17 -> speed = readInt(in);
+                case 18 -> grade = readInt(in);
+                case 19 -> targetSpeed = readInt(in);
+                case 20 -> targetGrade = readInt(in);
+                case 21 -> present = readInt(in);
+                case 22 -> detection = readInt(in);
+                case 31 -> key = readInt(in);
+                case 55 -> stop = readInt(in);
+                case 56 -> manual = readInt(in);
+                case 61 -> warning = readInt(in);
+                case 65 -> locked = readInt(in);
+                default -> skip(in, 4);
+            }
+        }
+        Aurora result = new Aurora(version, fields, time, unit, maxSpeed, maxGrade, speed, grade, targetSpeed, targetGrade);
+        if (guard != null && in.dataAvail() == 0) {
+            guard.status(result, packet, key, locked, present, detection, stop, manual, warning);
+        }
+        return result;
+    }
+
+    private String row(Parcel in) {
+        int first = 0, second = 0;
+        for (int field = 1; field <= 84; field++) {
+            switch (field) {
+                case 4 -> array(in, 4, 0);
+                case 12, 14, 34, 49, 50, 51, 60 -> array(in, 2, 2);
+                case 16 -> array(in, 1, 0);
+                case 17 -> skip(in, 8);
+                case 18 -> first = readInt(in);
+                case 25 -> second = readInt(in);
+                default -> skip(in, 4);
+            }
+        }
+        float power = Float.intBitsToFloat(first);
+        require(!Float.isNaN(power) && !Float.isInfinite(power));
+        return "Caesar · 84 fields · power " + power + " · stroke rate " + second;
+    }
+}
